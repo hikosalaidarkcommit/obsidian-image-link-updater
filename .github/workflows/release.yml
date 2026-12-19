@@ -21,16 +21,18 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Run unit tests
-        run: npm test
-
-      - name: Build and prepare release
-        run: npm run release
+      - name: Full verification gate
+        # Single gate that runs before anything is attested or published:
+        # review:gate (eslint --max-warnings=0) -> package (tests, tsc, build,
+        # deterministic zip, artifact checks) -> sbom. Replaces the old
+        # `npm test` + `npm run release` pair, which did not fail on lint or
+        # artifact checks. A non-zero exit aborts the release.
+        run: npm run verify
 
       - name: Read manifest metadata
         id: manifest
@@ -42,9 +44,16 @@ jobs:
         run: |
           set -euo pipefail
           PLUGIN_ID="${{ steps.manifest.outputs.id }}"
-          FILES=$'release/'"${PLUGIN_ID}"$'/main.js\nrelease/'"${PLUGIN_ID}"$'/manifest.json'
-          if [ -f "release/${PLUGIN_ID}/styles.css" ]; then
-            FILES="${FILES}"$'\n'"release/${PLUGIN_ID}/styles.css"
+          # Prefer the release/ folder produced by the verify gate; fall back to
+          # the repo root build output if the gate packaged straight from there.
+          SRC_DIR="release/${PLUGIN_ID}"
+          [ -f "${SRC_DIR}/main.js" ] || SRC_DIR="."
+          for f in main.js manifest.json; do
+            [ -f "${SRC_DIR}/${f}" ] || { echo "::error::missing release asset ${SRC_DIR}/${f}"; exit 1; }
+          done
+          FILES="${SRC_DIR}/main.js"$'\n'"${SRC_DIR}/manifest.json"
+          if [ -f "${SRC_DIR}/styles.css" ]; then
+            FILES="${FILES}"$'\n'"${SRC_DIR}/styles.css"
           fi
           {
             echo "files<<EOF"

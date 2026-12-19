@@ -6,9 +6,15 @@
   "main": "main.js",
   "scripts": {
     "build": "node scripts/build.mjs && cp dist/main.js main.js",
+    "lint": "eslint .",
+    "review:gate": "eslint . --max-warnings=0",
     "test": "vitest run",
     "test:e2e": "wdio run ./e2e/wdio.conf.mts",
-    "release": "npm run build && node scripts/prepare-release.mjs"
+    "release": "npm run build && node scripts/prepare-release.mjs",
+    "package": "node scripts/package-release.mjs",
+    "verify:release": "node scripts/verify-release.mjs",
+    "sbom": "node scripts/generate-sbom.mjs",
+    "verify": "npm run review:gate && npm run package && npm run sbom"
   },
   "devDependencies": {
     "@rollup/plugin-node-resolve": "^16.0.1",

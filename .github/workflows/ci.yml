@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege: read-only token for the whole workflow. No publish or
+# release steps run here — releasing is the tag-triggered workflow's job.
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, test, build, package & verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Pinned on purpose: the verify gate must not drift with the runner's
+          # default Node. Matches the version used to cut releases.
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (locked)
+        run: npm ci
+
+      - name: Audit production dependencies (gate)
+        run: npm audit --omit=dev
+
+      - name: Full verification gate
+        # review:gate (eslint --max-warnings=0) -> package (tests, tsc, build,
+        # deterministic zip, artifact checks) -> sbom. Non-zero exit = not done.
+        run: npm run verify
+
+# E2E (e2e/, wdio + a real Obsidian download) is intentionally NOT part of CI.
+# It needs Chrome plus an Obsidian binary on the runner and is unstable on
+# hosted runners; it stays a local, pre-release advisory check. See
+# docs/VERIFICATION.md ("Why E2E is advisory").

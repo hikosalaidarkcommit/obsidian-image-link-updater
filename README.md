@@ -11,7 +11,7 @@
 - ✂️ **Cut & Paste via right-click context menu** → move one or many files with automatic link updates across your entire vault.
 - 🗃️ **Moved outside Obsidian?** The plugin detects delete+create events and still repairs links by filename.
 
-> **Platform:** Desktop only (Windows, macOS, Linux) &nbsp;|&nbsp; **License:** MIT &nbsp;|&nbsp; **Version:** 1.3.19 &nbsp;|&nbsp; **Requires:** Obsidian ≥ 1.5.7
+> **Platform:** Desktop only (Windows, macOS, Linux) &nbsp;|&nbsp; **License:** MIT &nbsp;|&nbsp; **Version:** 1.3.20 &nbsp;|&nbsp; **Requires:** Obsidian ≥ 1.5.7
 
 ---
 
@@ -67,7 +67,7 @@ If you move image files using your OS file manager (Finder, Explorer, terminal) 
 
 ### Repair existing image links on demand
 
-Some links never break, so they are never repaired automatically. If an image was **copied** rather than moved, the original can still sit at its old location, and a bare-basename link such as `![](diagram.png)` keeps resolving to that leftover copy — nothing is unresolved, so there is nothing to fix.
+Some links never break, so they are never repaired automatically. If an image was **copied** rather than moved, the original can still sit at its old location, and a bare-basename link keeps resolving to that leftover copy — nothing is unresolved, so there is nothing to fix.
 
 Run **Normalize image links in current note** from the command palette on such a note. It rewrites bare and relative image paths to Vault-root absolute paths, preferring a copy in the note's own folder or in its `assets` / `images` subfolders. The command is idempotent, never rewrites external references (`https:`, `//`, `data:`), and never touches note, PDF or canvas embeds.
 
@@ -218,7 +218,7 @@ When Smart attachment folder is **disabled**, the plugin respects your existing 
 | Field | Value |
 |---|---|
 | **Plugin ID** | `image-link-updater` |
-| **Version** | 1.3.19 |
+| **Version** | 1.3.20 |
 | **Author** | Andy Lai |
 | **License** | MIT (free, open-source) |
 | **Platform** | Desktop only (Windows, macOS, Linux) |

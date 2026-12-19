@@ -13,9 +13,20 @@
 
 import { browser } from "@wdio/globals";
 import { FileSystemAdapter } from "obsidian";
+import type { App } from "obsidian";
 import { setTimeout as delay } from "node:timers/promises";
 import * as fs from "fs";
 import * as path from "path";
+
+/**
+ * `App.commands` exists at runtime but is absent from the published obsidian
+ * typings, so it is reached through a narrow structural extension of `App`
+ * rather than a double assertion: one downcast to a declared subtype, which
+ * keeps the type checker in charge of the shape.
+ */
+interface AppWithCommands extends App {
+  commands: { executeCommandById(id: string): Promise<unknown> };
+}
 
 const FIXTURE_VAULT = path.resolve(__dirname, "../vault-minimal");
 
@@ -88,11 +99,7 @@ async function buildAmbiguousFixture(): Promise<void> {
 /** Fire the command (its callback is fire-and-forget) and wait for work to settle. */
 async function executeNormalize(): Promise<void> {
   await browser.executeObsidian(async ({ app }) => {
-    // `App.commands` exists at runtime but is absent from the published
-    // obsidian typings, so reach it through a narrow structural cast.
-    const commands = (app as unknown as {
-      commands: { executeCommandById(id: string): Promise<unknown> };
-    }).commands;
+    const commands = (app as AppWithCommands).commands;
     await commands.executeCommandById("image-link-updater:normalize-image-links");
   });
   await delay(2000);
