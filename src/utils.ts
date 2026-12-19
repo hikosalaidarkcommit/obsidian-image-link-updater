@@ -144,6 +144,164 @@ export function resolveSmartAttachmentFolder(
   return noteParent;
 }
 
+/**
+ * Inputs for resolveNormalizeTarget.
+ *
+ * `exists` is injected so the decision logic stays pure and unit-testable
+ * without the Obsidian runtime (production passes
+ * `(p) => vault.getFileByPath(p) !== null`).
+ */
+export interface NormalizeTargetParams {
+  /** Bare image file name, e.g. "confluence-329746840-7f7aa3891dea.png". */
+  fileName: string;
+  /** Vault path of the note being normalized, e.g. "IDC/2026-12-28 Migration.md". */
+  notePath: string;
+  /** Priority list of sibling folder names, e.g. ["assets", "images"]. */
+  smartFolderNames: string[];
+  /** What getFirstLinkpathDest currently resolves to, or null when unresolved. */
+  resolvedDestPath: string | null;
+  /** Existence predicate over vault paths. */
+  exists: (path: string) => boolean;
+}
+
+/**
+ * Pick the canonical vault path for an image reference.
+ *
+ * Priority (first existing candidate wins):
+ *   1. the note's own folder
+ *   2. each entry of `smartFolderNames` as a sibling folder of the note
+ *   3. the path the link currently resolves to
+ *   4. the vault root
+ *
+ * Returns a vault-relative path (no leading slash), or null when no candidate
+ * exists — in which case callers must leave the reference untouched.
+ *
+ * This is what makes pre-existing bad data repairable: when the same image
+ * exists both at the vault root and inside `images/`, step 2 wins, so the
+ * link is repointed at the attachment copy instead of the stray root copy.
+ */
+export function resolveNormalizeTarget(p: NormalizeTargetParams): string | null {
+  const lastSlash = p.notePath.lastIndexOf('/');
+  const noteParent = lastSlash === -1 ? '' : p.notePath.slice(0, lastSlash);
+  const inFolder = (folder: string) => (folder ? `${folder}/${p.fileName}` : p.fileName);
+
+  const candidates: string[] = [inFolder(noteParent)];
+  for (const name of p.smartFolderNames) {
+    candidates.push(inFolder(noteParent ? `${noteParent}/${name}` : name));
+  }
+  if (p.resolvedDestPath) candidates.push(p.resolvedDestPath);
+  candidates.push(p.fileName);
+
+  for (const candidate of candidates) {
+    if (p.exists(candidate)) return candidate;
+  }
+  return null;
+}
+
+// Markdown image embed: ![alt](<path> "title") / ![alt](path)
+// Groups: 1 = "![alt](", 2 = angle-bracketed path, 3 = bare path, 4 = closing part with optional title.
+const MD_EMBED_RE = /(!\[[^\]]*\]\(\s*)(?:<([^>]*)>|([^)\s"]+))(\s*(?:"(?:[^"\\]|\\.)*")?\s*\))/;
+
+// Wiki image embed: ![[path|alias]] / ![[path#heading]] / ![[path]]
+// Groups: 1 = "![[", 2 = path (no |, #, ]), 3 = optional suffix plus "]]".
+const WIKI_EMBED_RE = /(!\[\[)([^|\]#]+)((?:[#|][^\]]*)?\]\])/;
+
+/** Image file extensions this plugin treats as images. */
+export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'svg', 'webp'] as const;
+
+/** True when `ext` (without the dot) is a supported image extension, case-insensitively. */
+export function isImageExtension(ext: string): boolean {
+  return (IMAGE_EXTENSIONS as readonly string[]).includes(ext.toLowerCase());
+}
+
+/**
+ * True when `fileName` ends in a supported image extension.
+ *
+ * Names without a dot — such as `Some Note` in `![[Some Note]]` — are not
+ * images, so embeds of notes, PDFs and canvases are excluded from image
+ * normalization.
+ */
+export function isImageFileName(fileName: string): boolean {
+  const dot = fileName.lastIndexOf('.');
+  if (dot === -1 || dot === fileName.length - 1) return false;
+  return isImageExtension(fileName.slice(dot + 1));
+}
+
+/** Matches a leading URI scheme such as `https:`, `data:` or `file:`. */
+// `-` last, so it is a literal hyphen and needs no escape.
+const URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+/**
+ * True when a reference path points outside the vault.
+ *
+ * Covers absolute URIs (`https:`, `http:`, `data:`, `file:`, …) and
+ * protocol-relative URLs (`//cdn.example.com/logo.png`). Such references must
+ * never be rewritten to a vault path, even when a same-named local file exists.
+ */
+export function isExternalRefPath(path: string): boolean {
+  const trimmed = path.trim();
+  return trimmed.startsWith('//') || URI_SCHEME_RE.test(trimmed);
+}
+
+/**
+ * Extract the link path from an image embed, or null when the text holds no
+ * embed of a supported image type. Used both for filtering and as the guard
+ * that keeps `rewriteRefPath` from touching note / PDF / canvas embeds.
+ */
+export function extractRefPath(refText: string): string | null {
+  const md = MD_EMBED_RE.exec(refText);
+  if (md) {
+    const path = md[2] ?? md[3] ?? '';
+    // External URLs and protocol-relative links are out of scope entirely.
+    if (isExternalRefPath(path)) return null;
+    return isImageFileName(path.split('/').pop() ?? path) ? path : null;
+  }
+
+  const wiki = WIKI_EMBED_RE.exec(refText);
+  if (wiki) {
+    const path = wiki[2].trim();
+    if (isExternalRefPath(path)) return null;
+    return isImageFileName(path.split('/').pop() ?? path) ? path : null;
+  }
+
+  return null;
+}
+
+/**
+ * Rewrite the path portion of a single image reference in place.
+ *
+ * Preserves alt text, Markdown titles, angle brackets, wiki alias/heading
+ * suffixes, and anything else in the string outside the reference (such as a
+ * trailing `<!-- confluence-import-image:... -->` comment).
+ *
+ * Markdown paths are URI-encoded; wiki paths keep their literal characters,
+ * matching the plugin's existing convention.
+ *
+ * Returns the input unchanged when the text holds no embed of a supported
+ * image type. Note, PDF and canvas embeds therefore fall through untouched,
+ * which also makes repeated runs idempotent.
+ */
+export function rewriteRefPath(refText: string, newAbsPath: string): string {
+  const oldPath = extractRefPath(refText);
+  if (oldPath === null) return refText;
+  // Redundant with extractRefPath's own guard today, kept so this function
+  // stays self-contained: an external reference must never be rewritten.
+  if (isExternalRefPath(oldPath)) return refText;
+
+  if (MD_EMBED_RE.test(refText)) {
+    const encoded = encodeMarkdownPath(newAbsPath);
+    return refText.replace(MD_EMBED_RE, (_m, pre: string, _angle: string, _bare: string, post: string) =>
+      `${pre}${encoded}${post}`
+    );
+  }
+
+  return refText.replace(
+    WIKI_EMBED_RE,
+    (_m, pre: string, _old: string, post: string) => `${pre}${newAbsPath}${post}`
+  );
+}
+
+
 /** Escape regex metacharacters in a string. */
 export function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -4,6 +4,15 @@ All notable changes to Image Link Updater are documented here.
 
 ---
 
+## [1.3.20] - 2026-12-19
+
+- Resolve clipboard image destinations from the receiving editor's note instead of the globally active file, so embedded or inactive editors use the correct note folder and its `assets`/`images` subfolders.
+- Add paste-handler regression tests and Obsidian sandbox tests that verify the saved image bytes and Markdown link when the active file is a different root-level note.
+- **New command: Normalize image links in current note** — Rewrites bare-basename and relative image references in the active note to Vault-root absolute paths, preferring copies inside the note's own folder or its `assets`/`images` subfolders. This makes pre-existing bad data repairable: when a bare-basename link still resolves to a leftover duplicate elsewhere in the vault, neither the automatic rename/create handlers nor Obsidian's own link updater can act on it, because the link never becomes unresolved.
+- The normalize command is idempotent, never rewrites external references (`https:`, `//`, `data:`), and never touches note, PDF or canvas embeds.
+
+---
+
 ## [1.3.19] - 2026-07-23
 
 ### Fixed

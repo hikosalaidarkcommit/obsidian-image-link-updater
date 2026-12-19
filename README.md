@@ -65,6 +65,12 @@ Name conflicts are handled automatically (adds a numeric suffix, e.g. `image 1.p
 
 If you move image files using your OS file manager (Finder, Explorer, terminal) while Obsidian is open, Obsidian receives a delete+create event pair. Image Link Updater catches this and repairs affected links by filename — provided the filename itself did not change.
 
+### Repair existing image links on demand
+
+Some links never break, so they are never repaired automatically. If an image was **copied** rather than moved, the original can still sit at its old location, and a bare-basename link such as `![](diagram.png)` keeps resolving to that leftover copy — nothing is unresolved, so there is nothing to fix.
+
+Run **Normalize image links in current note** from the command palette on such a note. It rewrites bare and relative image paths to Vault-root absolute paths, preferring a copy in the note's own folder or in its `assets` / `images` subfolders. The command is idempotent, never rewrites external references (`https:`, `//`, `data:`), and never touches note, PDF or canvas embeds.
+
 **Supported image formats:** PNG, JPG/JPEG, GIF, BMP, SVG, WEBP.
 
 ---
@@ -121,6 +127,9 @@ image-link-updater/
 **Why are my image links still broken after I move a file?**  
 Image Link Updater only catches moves that happen *through Obsidian's* File Explorer or via the plugin's Cut & Paste menu. If you moved the file using your OS file manager while Obsidian was **closed**, the plugin cannot detect the original path. For moves made outside Obsidian *while it is open*, the fallback delete+create detection will still repair links by filename — provided the filename itself did not change.
 
+**My link still points at an old copy of the image — why didn't it update?**  
+Automatic repair only fires when a link becomes *unresolved*. If a duplicate of the same filename still exists elsewhere in the vault, a bare-basename link keeps resolving to that leftover copy, so the plugin has nothing to repair — and Obsidian's own link updater cannot disambiguate it either. Open the note and run **Normalize image links in current note** from the command palette; it repoints the reference at the copy inside the note's attachment folder.
+
 **Does this work on mobile (iOS / Android)?**  
 No. Image Link Updater is **desktop only** (Windows, macOS, Linux). Mobile support is not currently planned.
 
@@ -170,7 +179,7 @@ When you cut and paste files:
 
 Open **Settings → Image Link Updater** to access plugin options:
 
-- **Smart attachment folder** *(enabled by default)* — When on, clipboard-pasted images are saved to the first matching subfolder in the priority list that already exists as a sibling of the active note's folder. For example, if you are editing `notes/my-note.md` and a folder `notes/assets/` exists, the image is saved there. If no matching sibling folder is found, the image is saved into the note's own folder. When disabled, Obsidian's global attachment folder setting is used instead.
+- **Smart attachment folder** *(enabled by default)* — When on, clipboard-pasted images are saved to the first matching subfolder in the priority list inside the receiving note's folder. For example, if you paste into `notes/my-note.md` and a folder `notes/assets/` exists, the image is saved there. This uses the note receiving the paste, including embedded notes and inactive editors. If no matching subfolder is found, the image is saved into the note's own folder. When disabled, Obsidian's global attachment folder setting is used instead.
 
 - **Smart folder names** — Comma-separated, priority-ordered list of sibling folder names to check (default: `assets, images`). The first existing match wins. Matching is case-sensitive. You can customise this to any folder names your vault uses (e.g. `attachments, media`). Only applies when Smart attachment folder is on.
 

@@ -4,6 +4,10 @@ import globals from "globals";
 export default [
   {
     ignores: [
+      // Nested git worktrees are separate checkouts of this project, not source
+      // of this one. Linting them duplicates work and breaks typed-lint rules
+      // on config files outside this tsconfig project.
+      ".worktrees/**",
       // Build artifacts, not source.
       "main.js",
       "dist/**",

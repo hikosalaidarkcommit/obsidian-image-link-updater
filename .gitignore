@@ -25,3 +25,5 @@ e2e/vault-fixture/english-class/
 e2e/vault-fixture/fence-img.png
 e2e/vault-fixture/img.png
 e2e/vault-fixture/todo/
+# scratch git worktrees
+.worktrees/

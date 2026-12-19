@@ -1,5 +1,5 @@
-import { Plugin, PluginSettingTab, Setting, SettingDefinitionItem, TFile, TFolder, normalizePath, Editor, Notice, EventRef, EmbedCache, LinkCache } from 'obsidian';
-import { applyLinkReplacements, rewriteRef, snapshotCandidates, encodeMarkdownPath, mimeSubtypeToExtension, parseSmartFolderNames, resolveSmartAttachmentFolder, findCandidateSourcePaths, createRetryTask, advanceRetryTask, retryTaskKey, mergeSettings } from './src/utils';
+import { Plugin, PluginSettingTab, Setting, SettingDefinitionItem, TFile, TFolder, MarkdownView, normalizePath, Editor, Notice, EventRef, EmbedCache, LinkCache } from 'obsidian';
+import { applyLinkReplacements, rewriteRef, snapshotCandidates, encodeMarkdownPath, mimeSubtypeToExtension, parseSmartFolderNames, resolveSmartAttachmentFolder, resolveNormalizeTarget, rewriteRefPath, isImageExtension, isImageFileName, isExternalRefPath, findCandidateSourcePaths, createRetryTask, advanceRetryTask, retryTaskKey, mergeSettings } from './src/utils';
 import type { RetryTaskState } from './src/utils';
 
 interface ImageLinkUpdaterSettings {
@@ -38,6 +38,12 @@ export default class ImageLinkUpdaterPlugin extends Plugin {
     await this.loadSettings();
     this.addSettingTab(new ImageLinkUpdaterSettingTab(this.app, this));
 
+    this.addCommand({
+      id: 'normalize-image-links',
+      name: 'Normalize image links in current note',
+      callback: () => { void this.normalizeActiveNote(); },
+    });
+
     this.registerEvent(
       this.app.vault.on('rename', async (file, oldPath) => {
         if (file instanceof TFile && this.isImage(file)) {
@@ -62,14 +68,16 @@ export default class ImageLinkUpdaterPlugin extends Plugin {
     });
 
     this.registerEvent(
-      this.app.workspace.on('editor-paste', async (evt: ClipboardEvent, editor: Editor) => {
+      this.app.workspace.on('editor-paste', async (evt: ClipboardEvent, editor: Editor, info) => {
         if (evt.defaultPrevented) return;
         const items = evt?.clipboardData?.items ? Array.from(evt.clipboardData.items) : [];
         const imageItems = items.filter((i) => i.kind === 'file' && i.type?.startsWith('image/'));
         if (imageItems.length === 0) return;
 
-        const activeFile = this.app.workspace.getActiveFile();
-        if (!activeFile) return;
+        // The receiving editor can belong to an embedded note or an inactive pane.
+        // Its file, rather than the globally active file, owns the pasted image.
+        const sourceFile = info?.file;
+        if (!sourceFile) return;
 
         evt.preventDefault();
 
@@ -82,10 +90,10 @@ export default class ImageLinkUpdaterPlugin extends Plugin {
 
           let dest: string;
           if (this.settings.smartAttachmentFolder) {
-            dest = await this.resolveSmartDest(filename, activeFile);
+            dest = await this.resolveSmartDest(filename, sourceFile);
           } else {
             dest = normalizePath(
-              await this.app.fileManager.getAvailablePathForAttachment(filename, activeFile.path)
+              await this.app.fileManager.getAvailablePathForAttachment(filename, sourceFile.path)
             );
           }
 
@@ -135,8 +143,7 @@ export default class ImageLinkUpdaterPlugin extends Plugin {
   }
 
   private isImage(file: TFile): boolean {
-    const ext = file.extension.toLowerCase();
-    return ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'svg', 'webp'].includes(ext);
+    return isImageExtension(file.extension);
   }
 
   private logDebug(msg: string, ...args: unknown[]) {
@@ -339,6 +346,94 @@ export default class ImageLinkUpdaterPlugin extends Plugin {
     const priorityList = parseSmartFolderNames(this.settings.smartFolderNames);
     const folder = resolveSmartAttachmentFolder(activeFile.path, siblingFolders, priorityList);
     return normalizePath(`${folder}/${filename}`);
+  }
+
+  /**
+   * Manual repair for pre-existing bad data.
+   *
+   * The automatic repair paths only fire on rename/create and only act when a
+   * reference is unresolved. A link like `![image](foo.png)` is still
+   * *resolvable* while a stray copy of `foo.png` sits at the vault root, so no
+   * event ever repairs it — even though the authoritative copy lives in
+   * `IDC/images/`. This command re-points such references at the canonical
+   * copy and normalizes them to vault-root absolute paths.
+   *
+   * Only the active note is touched (no vault enumeration).
+   */
+  private async normalizeActiveNote() {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const file = view?.file;
+    if (!file) {
+      new Notice('Open a Markdown note to normalize its image links');
+      return;
+    }
+
+    const cache = this.app.metadataCache;
+    const fileCache = cache.getFileCache(file);
+    // Descending order so replacing a later reference never shifts the offsets
+    // of references still to be processed.
+    const embeds = [...(fileCache?.embeds ?? [])].sort(
+      (a, b) => b.position.start.offset - a.position.start.offset
+    );
+    if (embeds.length === 0) {
+      new Notice('No image links found in this note');
+      return;
+    }
+
+    const smartFolderNames = parseSmartFolderNames(this.settings.smartFolderNames);
+    const exists = (path: string) => this.app.vault.getFileByPath(path) !== null;
+    let normalized = 0;
+
+    await this.app.vault.process(file, (content: string) => {
+      let updated = content;
+      normalized = 0;
+
+      for (const ref of embeds) {
+        const start = ref.position.start.offset;
+        const end = ref.position.end.offset;
+        const slice = updated.slice(start, end);
+        // `embeds` also covers note, PDF and canvas embeds; only embeds of a
+        // supported image type are in scope for this command.
+        if (!slice.startsWith('!')) continue;
+
+        const linkPath = ref.link.split(/[#|]/)[0];
+        // External URLs (https:, data:, file:, …) and protocol-relative links
+        // are outside the vault: never repoint them at a local look-alike.
+        if (isExternalRefPath(linkPath)) continue;
+
+        const fileName = linkPath.split('/').pop() ?? linkPath;
+        if (!fileName || !isImageFileName(fileName)) continue;
+
+        // Guard against stale cache offsets: if the note was edited after the
+        // cache snapshot, this slice may no longer hold the expected reference.
+        // Skipping is safe; repointing an unrelated link would not be.
+        if (!slice.includes(fileName) && !slice.includes(encodeURI(fileName))) continue;
+
+        const dest = cache.getFirstLinkpathDest(linkPath, file.path);
+        const target = resolveNormalizeTarget({
+          fileName,
+          notePath: file.path,
+          smartFolderNames,
+          resolvedDestPath: dest?.path ?? null,
+          exists,
+        });
+        if (!target) continue;
+
+        const rewritten = rewriteRefPath(slice, `/${target}`);
+        if (rewritten === slice) continue; // already canonical — keep idempotent
+
+        updated = updated.slice(0, start) + rewritten + updated.slice(end);
+        normalized++;
+      }
+
+      return updated;
+    });
+
+    new Notice(
+      normalized > 0
+        ? `Normalized ${normalized} image link${normalized === 1 ? '' : 's'}`
+        : 'All image links already point at the canonical copy'
+    );
   }
 
   async loadSettings() {
